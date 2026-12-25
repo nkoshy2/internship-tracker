@@ -535,6 +535,7 @@
   .binder-tabs { display: flex; flex-direction: column; gap: 3px; }
   .binder-companies-wrap { max-height: 280px; overflow-y: auto; padding-bottom: 2px; }
   .binder-tab {
+    flex-shrink: 0; /* keep full height so a long company list scrolls instead of squashing */
     background: var(--surface2);
     border: 1px solid var(--border);
     border-right: none;

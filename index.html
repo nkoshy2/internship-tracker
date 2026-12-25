@@ -828,20 +828,18 @@
   .kanban-card-meta { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
   .kanban-col.drag-over { background: var(--accent-light); border-color: var(--accent-mid); }
 
-  /* KANBAN CARD — status nav (replaces the old "Move to:" dropdown) */
-  .kanban-card-nav {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 6px; margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--border);
-  }
-  .kanban-nav-btn {
-    width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
-    display: flex; align-items: center; justify-content: center;
+  /* KANBAN CARD — status picker */
+  .kanban-card-nav { margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--border); }
+  .kanban-status-btn, .kanban-status-menu button {
+    width: 100%; padding: 4px 8px; border-radius: 6px;
     background: var(--surface2); border: 1px solid var(--border); color: var(--text);
-    font-size: 13px; line-height: 1; cursor: pointer; transition: background 0.15s, color 0.15s;
+    font-family: inherit; font-size: 11px; cursor: pointer; transition: background 0.15s, color 0.15s;
   }
-  .kanban-nav-btn:hover:not(:disabled) { background: var(--accent-light); color: var(--accent); border-color: var(--accent-mid); }
-  .kanban-nav-btn:disabled { opacity: 0.3; cursor: default; }
-  .kanban-nav-status { font-size: 11px; color: var(--muted); text-align: center; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kanban-status-menu:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 4px; }
+  .kanban-status-btn:hover, .kanban-status-menu button:hover, .kanban-status-menu button:focus {
+    background: var(--accent-light); color: var(--accent); border-color: var(--accent-mid);
+  }
+  .kanban-status-menu button[aria-checked="true"] { font-weight: 600; }
 
   /* BADGES */
   .badge {
@@ -1749,13 +1747,13 @@
       <div class="kanban-col-header">👻 Ghosted <span class="kanban-count" id="k-count-ghosted">0</span></div>
       <div class="kanban-cards" id="k-ghosted"></div>
     </div>
-    <div class="kanban-col" data-status="rejected" ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event,'rejected')">
-      <div class="kanban-col-header">Rejected <span class="kanban-count" id="k-count-rejected">0</span></div>
-      <div class="kanban-cards" id="k-rejected"></div>
-    </div>
     <div class="kanban-col" data-status="offer" ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event,'offer')">
       <div class="kanban-col-header">Offer <span class="kanban-count" id="k-count-offer">0</span></div>
       <div class="kanban-cards" id="k-offer"></div>
+    </div>
+    <div class="kanban-col" data-status="rejected" ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event,'rejected')">
+      <div class="kanban-col-header">Rejected <span class="kanban-count" id="k-count-rejected">0</span></div>
+      <div class="kanban-cards" id="k-rejected"></div>
     </div>
   </div>
 
@@ -3746,6 +3744,7 @@ function setView(v) {
 // ─── Kanban ───────────────────────────────────────────────────────────────────
 function renderKanban() {
   const cols = ['plan','applied','interview','ghosted','offer','rejected'];
+  const restoreFocus = holdKanbanFocus();
   cols.forEach(s => {
     document.getElementById('k-' + s).innerHTML = '';
     document.getElementById('k-count-' + s).textContent = 0;
@@ -3758,13 +3757,14 @@ function renderKanban() {
   const filtered = getFiltered();
   filtered.forEach(e => {
     const idx = entries.indexOf(e);
-    const pos = cols.indexOf(e.status);
     const card = document.createElement('div');
     card.className = 'kanban-card';
     card.draggable = true;
     card.dataset.idx = idx;
-    // Keyboard-operable: focusable card + Left/Right arrow keys move it
-    // between adjacent columns, as a trackpad/mouse-free fallback for drag.
+    card.dataset.id = e.id;
+    card.dataset.status = e.status;
+    // Keyboard-operable: focusable card + Left/Right arrow keys open its status
+    // picker, as a trackpad/mouse-free fallback for drag.
     card.tabIndex = 0;
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', (e.company || 'Untitled') + (e.role ? ' – ' + e.role : '') + ', status ' + (statusLabel[e.status] || e.status));
@@ -3776,11 +3776,12 @@ function renderKanban() {
       ${e.term ? `<div class="kanban-card-meta"><span class="term-badge ${termInfo(e).cls}">${esc(termInfo(e).text)}</span></div>` : ''}
       ${interviewStageSelHtml(e, idx)}
       <div class="kanban-card-nav">
-        <button class="kanban-nav-btn" title="${pos > 0 ? 'Move to ' + statusLabel[cols[pos - 1]] : ''}" draggable="false"
-                onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); moveKanbanCard(${idx}, -1)" ${pos <= 0 ? 'disabled' : ''}>‹</button>
-        <span class="kanban-nav-status">${statusLabel[e.status]}</span>
-        <button class="kanban-nav-btn" title="${pos < cols.length - 1 ? 'Move to ' + statusLabel[cols[pos + 1]] : ''}" draggable="false"
-                onmousedown="event.stopPropagation()" onclick="event.stopPropagation(); moveKanbanCard(${idx}, 1)" ${pos >= cols.length - 1 ? 'disabled' : ''}>›</button>
+        <button class="kanban-status-btn" title="Move to another status" aria-label="Status: ${statusLabel[e.status]}. Move to another status" aria-haspopup="menu" aria-expanded="false" draggable="false"
+                onmousedown="event.preventDefault()" onclick="toggleKanbanMenu(this.closest('.kanban-card'))">${statusLabel[e.status]} ▾</button>
+        <div class="kanban-status-menu" role="menu" aria-label="Move to" hidden>
+          ${cols.map(s => `<button role="menuitemradio" aria-checked="${s === e.status}" tabindex="-1" draggable="false"
+                onmousedown="event.preventDefault()" onclick="moveKanbanCard(${idx}, '${s}', event.detail === 0)">${statusLabel[s]}</button>`).join('')}
+        </div>
       </div>
     `;
     card.addEventListener('dragstart', (ev) => {
@@ -3789,43 +3790,105 @@ function renderKanban() {
       ev.dataTransfer.effectAllowed = 'move';
     });
     card.addEventListener('dragend', () => card.classList.remove('dragging'));
-    card.addEventListener('keydown', (ev) => onKanbanCardKeydown(ev, idx, e.status, cols));
+    card.addEventListener('keydown', (ev) => onKanbanCardKeydown(ev, idx));
+    card.querySelector('.kanban-status-menu').addEventListener('focusout', onKanbanMenuFocusOut);
     document.getElementById('k-' + e.status).appendChild(card);
 
     const cnt = document.getElementById('k-count-' + e.status);
     cnt.textContent = parseInt(cnt.textContent) + 1;
   });
+  restoreFocus();
 }
 
-// Moves a card to the previous/next status column (dir = -1 / 1), in the
-// same left-to-right column order as the board. This is the click-friendly
-// alternative to drag-and-drop that replaced the old "Move to:" dropdown.
-function moveKanbanCard(idx, dir) {
-  const cols = ['plan','applied','interview','ghosted','offer','rejected'];
-  const pos = cols.indexOf(entries[idx].status);
-  const next = pos + dir;
-  if (next < 0 || next >= cols.length) return;
-  changeStatus(idx, cols[next]);
-  showToast('Moved to ' + statusLabel[cols[next]]);
+// Rendering rebuilds every card, which would drop keyboard focus. Returns a
+// function that puts it back on the same card (and the same control, unless the
+// card changed status). A moved card that a filter now hides passes focus to its
+// neighbor in the old column.
+function holdKanbanFocus() {
+  const active = document.activeElement;
+  const card = active && active.closest('.kanban-card');
+  if (!card) return () => {};
+  const controls = c => [...c.querySelectorAll('button, select')];
+  const find = id => document.querySelector(`.kanban-card[data-id="${CSS.escape(id)}"]`);
+  const { id, status } = card.dataset;
+  const control = controls(card).indexOf(active);
+  const menuOpen = !!active.closest('.kanban-status-menu');
+  const column = [...card.parentElement.children].map(c => c.dataset.id);
+  const at = column.indexOf(id);
+  const neighbors = [...column.slice(at + 1), ...column.slice(0, at).reverse()];
+  return () => {
+    const next = find(id);
+    if (next) {
+      const same = next.dataset.status === status;
+      if (same && menuOpen) toggleKanbanMenu(next);
+      ((same && controls(next)[control]) || next).focus({ preventScroll: true });
+    } else if (entries.some(e => e.id === id)) {
+      const near = neighbors.map(find).find(Boolean) || document.querySelector('.kanban-card')
+        || document.getElementById('btn-kanban');
+      near.focus({ preventScroll: true });
+    }
+  };
 }
 
-// Left/Right arrow moves the focused card to the previous/next Kanban column
-// (in the same left-to-right order as the board); Enter opens it for editing.
-// This plus the ‹ › nav buttons on each card make the board fully operable
-// without drag-and-drop, for trackpad/tablet/keyboard-only use.
-function onKanbanCardKeydown(ev, idx, currentStatus, cols) {
-  const pos = cols.indexOf(currentStatus);
-  if (ev.key === 'ArrowRight' && pos < cols.length - 1) {
+// Moves a card straight to the chosen status, so only that status is recorded.
+// This is the click- and keyboard-friendly alternative to drag-and-drop.
+function moveKanbanCard(idx, status, viaKeyboard) {
+  // Focus the card itself first (which closes the picker); renderKanban keeps it there.
+  document.querySelector(`.kanban-card[data-idx="${idx}"]`).focus({ preventScroll: true });
+  if (entries[idx].status === status) return;
+  changeStatus(idx, status);
+  showToast('Moved to ' + statusLabel[status]);
+  if (viaKeyboard) document.activeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+// Opens a card's status picker with focus on the current status, or on the one
+// before/after it (dir = -1 / 1). Closes the picker if it's already open.
+function toggleKanbanMenu(card, dir = 0) {
+  const menu = card.querySelector('.kanban-status-menu');
+  if (!menu.hidden) { card.focus({ preventScroll: true }); return; }
+  menu.hidden = false;
+  card.querySelector('.kanban-status-btn').setAttribute('aria-expanded', 'true');
+  const current = menu.querySelector('[aria-checked="true"]');
+  focusKanbanMenuItem(current, dir);
+}
+function focusKanbanMenuItem(item, dir) {
+  const items = [...item.parentElement.children];
+  (items[items.indexOf(item) + dir] || item).focus();
+}
+// The picker is open only while focus is inside it.
+function onKanbanMenuFocusOut(ev) {
+  const menu = ev.currentTarget;
+  // activeElement stays put when it's the whole window that lost focus.
+  if (menu.contains(ev.relatedTarget) || menu.contains(document.activeElement)) return;
+  menu.hidden = true;
+  menu.parentElement.querySelector('.kanban-status-btn').setAttribute('aria-expanded', 'false');
+}
+
+// On a focused card, Left/Right opens the status picker and Enter opens the edit
+// form. In the picker, arrows only move the highlight; Enter picks, Esc cancels.
+// Keys pressed on the card's other controls are left to those controls.
+function onKanbanCardKeydown(ev, idx) {
+  const card = ev.currentTarget;
+  const inMenu = !!ev.target.closest('.kanban-status-menu');
+  if (!inMenu && ev.target !== card) return;
+  const dir = { ArrowLeft: -1, ArrowRight: 1 }[ev.key] || (inMenu && { ArrowUp: -2, ArrowDown: 2 }[ev.key]);
+  if (dir) {
     ev.preventDefault();
-    changeStatus(idx, cols[pos + 1]);
-    showToast('Moved to ' + statusLabel[cols[pos + 1]]);
-  } else if (ev.key === 'ArrowLeft' && pos > 0) {
-    ev.preventDefault();
-    changeStatus(idx, cols[pos - 1]);
-    showToast('Moved to ' + statusLabel[cols[pos - 1]]);
+    if (inMenu) focusKanbanMenuItem(ev.target, dir);
+    else toggleKanbanMenu(card, dir);
+  } else if (inMenu) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      card.focus({ preventScroll: true });
+    } else if (ev.key === 'Tab') {
+      // Closes the picker; Tab then continues from the status button.
+      card.querySelector('.kanban-status-btn').focus({ preventScroll: true });
+    }
   } else if (ev.key === 'Enter') {
     ev.preventDefault();
-    editEntry(idx);
+    // Still held down from picking a status: don't open the form as well.
+    if (!ev.repeat) editEntry(idx);
   } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
     ev.preventDefault();
     del(idx);

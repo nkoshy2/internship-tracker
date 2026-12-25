@@ -533,9 +533,9 @@
     padding: 0 4px 4px 6px;
   }
   .binder-tabs { display: flex; flex-direction: column; gap: 3px; }
-  .binder-companies-wrap { max-height: 280px; overflow-y: auto; padding-bottom: 2px; }
+  .binder-companies-wrap { padding-bottom: 2px; }
   .binder-tab {
-    flex-shrink: 0; /* keep full height so a long company list scrolls instead of squashing */
+    flex-shrink: 0;
     background: var(--surface2);
     border: 1px solid var(--border);
     border-right: none;
@@ -1338,7 +1338,6 @@
       display: flex; flex-direction: column; gap: 6px;
     }
     .binder-tabs { flex-direction: row; flex-wrap: wrap; }
-    .binder-companies-wrap { max-height: none; }
     .controls-row { flex-wrap: wrap; }
     .controls-actions-right { flex-wrap: wrap; gap: 6px; }
     .view-toggle-group { width: 100%; }

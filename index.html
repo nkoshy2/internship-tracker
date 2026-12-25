@@ -52,7 +52,7 @@
     --stage-recruiter: #C0983C;
     --stage-technical: #8B5E00;
     --stage-final: #5C3D00;
-    /* "Still Active" in the Sankey (a synthetic status, never stored on an
+    /* "In Progress" in the Sankey (a synthetic status, never stored on an
        entry — see renderSankey notes) previously reused --muted, whose warm
        gray-brown reads as near-identical to --purple (Ghosted) once both are
        drawn as translucent, overlapping ribbons. Sankey-only, so safe to
@@ -785,7 +785,8 @@
     display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px;
     border-top: 1px dashed var(--border); flex-wrap: wrap;
   }
-  .sankey-node-count { font-size: 11px; fill: var(--muted); font-family: 'DM Sans', sans-serif; }
+  .sankey-node-count { font-size: 18px; fill: var(--text); font-family: 'DM Sans', sans-serif; }
+  .sankey-label-bg { fill: var(--surface); fill-opacity: 0.72; pointer-events: none; }
   .sankey-link { transition: opacity 0.15s; cursor: default; }
   .sankey-link:hover { opacity: 0.85 !important; }
   .sankey-link-label { font-size: 10.5px; fill: var(--surface); font-weight: 600; pointer-events: none; }
@@ -3541,11 +3542,10 @@ function onDragLeave(ev) {
 // that did apply, Plan is just discarded from their history rather than
 // shown as a stage - by the time something's applied, planning is over.
 //
-// The Interview stage is expanded into its tracked sub-stages (Recruiter ->
-// Technical -> Final, from each entry's stageHistory) wherever that
-// detail exists, falling back to a single generic "Interview" node for
-// entries where it doesn't (older entries, or ones where a sub-stage was
-// never logged) - so nothing is dropped for lack of detail.
+// Everyone who interviewed passes through one "Interview" node, which then
+// feeds whichever rounds were logged (Recruiter -> Technical -> Final, from
+// each entry's stageHistory). Entries with no round logged leave straight
+// from Interview to their outcome, so nothing is dropped for lack of detail.
 //
 // Columns are dynamic: a column only takes up horizontal space if at least
 // one entry actually reached a stage in it. If nobody's tracked Recruiter/
@@ -3555,45 +3555,27 @@ function onDragLeave(ev) {
 // reaches.
 //
 // "active" is a synthetic status (never stored on an entry) standing in for
-// "hasn't reached a resolved outcome yet" - it lets Applied/Interview
-// opportunities that are just sitting there show up as a ribbon instead of
-// a dead-end bar, without pretending they've been Rejected/Ghosted/Offered.
+// "hasn't reached a resolved outcome yet". Each stage gets its own In Progress
+// node in the very next column ("active:<stage>"): funnelling them all into
+// one shared node would force those ribbons across the Ghosted ones.
 const SANKEY_MAIN_COL = { applied: 1, interview: 2, ghosted: 3, rejected: 3, offer: 3 };
 const SANKEY_STAGE_COL = Object.fromEntries(INTERVIEW_STAGES.map((s, i) => [s, i + 1]));
-const SANKEY_COL = {
-  applied: 1,
-  interview_unspecified: 2, interview_oa: 2,
-  interview_phone: 3,
-  interview_onsite: 4,
-  rejected: 5, offer: 5, ghosted: 5, active: 5,
-};
-// Column membership + stable stacking order within each column.
-const SANKEY_COLUMN_DEFS = [
-  { order: ['applied'] },
-  { order: ['interview_unspecified', 'interview_oa'] },
-  { order: ['interview_phone'] },
-  { order: ['interview_onsite'] },
-  { order: ['rejected', 'offer', 'ghosted', 'active'] },
-];
-// Flat left-to-right rank of every possible node, used to keep ribbon
-// stacking stable and non-crossing regardless of which columns end up
-// present for a given user's data.
-const SANKEY_NODE_RANK = Object.fromEntries(
-  SANKEY_COLUMN_DEFS.flatMap(cd => cd.order).map((s, i) => [s, i])
-);
+// Stages that form the middle lane, left to right. Rejected sits above this
+// lane, Ghosted below it, and Offer ends it in the last column.
+const SANKEY_MAINLINE = ['applied', 'interview', 'interview_oa', 'interview_phone', 'interview_onsite'];
 // Each named interview round gets its own color so they're easy to tell
 // apart at a glance; an entry with no round logged falls back to the same
 // amber used for "Interview" everywhere else in the app.
 const SANKEY_COLOR = {
   applied: 'var(--blue)',
-  interview_unspecified: 'var(--amber)',
+  interview: 'var(--amber)',
   interview_oa: 'var(--stage-recruiter)',
   interview_phone: 'var(--stage-technical)',
   interview_onsite: 'var(--stage-final)',
   ghosted: 'var(--purple)', offer: 'var(--accent)', rejected: 'var(--red)', active: 'var(--sankey-active)',
 };
 function sankeyLabel(status) {
-  if (status === 'interview_unspecified') return 'Interview';
+  if (status === 'active') return 'In Progress';
   if (status.indexOf('interview_') === 0) return interviewStageLabel[status.slice('interview_'.length)] || 'Interview';
   return statusLabel[status] || status;
 }
@@ -3639,22 +3621,23 @@ function renderSankey() {
       while (seq.length && SANKEY_MAIN_COL[seq[seq.length - 1]] >= col) seq.pop();
       seq.push(s);
     });
-    if (seq.length === 1 && SANKEY_MAIN_COL[seq[0]] > 1) seq = ['applied', seq[0]];
     if (!seq.length) return;
+    if (seq[0] !== 'applied') seq.unshift('applied');
 
     // Still sitting in Applied or Interview with nothing since? Route it into
-    // the synthetic "Still Active" bucket so it reads as an open ribbon
+    // a synthetic "In Progress" node so it reads as an open ribbon
     // rather than a bar with no outgoing flow. Captured before expansion,
     // since "interview" here still means the main status, not a sub-stage.
     const lastMain = seq[seq.length - 1];
     const stillOpen = lastMain === 'applied' || lastMain === 'interview';
 
     // Expand "interview" into its tracked sub-stages (Recruiter -> Technical -> Final),
-    // collapsed the same monotonic way as the main sequence above, falling
-    // back to a single generic node when no sub-stage was ever logged.
+    // collapsed the same monotonic way as the main sequence above. The generic
+    // Interview node always comes first.
     const expanded = [];
     seq.forEach(s => {
-      if (s !== 'interview') { expanded.push(s); return; }
+      expanded.push(s);
+      if (s !== 'interview') return;
       const subRaw = (e.stageHistory || []).map(h => h.stage).filter(st => SANKEY_STAGE_COL[st] !== undefined);
       let subSeq = [];
       subRaw.forEach(st => {
@@ -3662,24 +3645,14 @@ function renderSankey() {
         while (subSeq.length && SANKEY_STAGE_COL[subSeq[subSeq.length - 1]] >= c) subSeq.pop();
         subSeq.push(st);
       });
-      if (subSeq.length) subSeq.forEach(st => expanded.push('interview_' + st));
-      else expanded.push('interview_unspecified');
+      subSeq.forEach(st => expanded.push('interview_' + st));
     });
-    if (stillOpen) expanded.push('active');
+    if (stillOpen) expanded.push('active:' + expanded[expanded.length - 1]);
 
-    const seen = new Set();
-    expanded.forEach(s => {
-      if (SANKEY_COL[s] === undefined || seen.has(s)) return;
-      seen.add(s);
-      reached[s] = (reached[s] || 0) + 1;
-    });
+    expanded.forEach(s => { reached[s] = (reached[s] || 0) + 1; });
 
     for (let i = 0; i < expanded.length - 1; i++) {
-      const a = expanded[i], b = expanded[i + 1];
-      const ca = SANKEY_COL[a];
-      const cb = SANKEY_COL[b];
-      if (cb === undefined || ca === undefined || cb <= ca) continue;
-      const key = a + '>' + b;
+      const key = expanded[i] + '>' + expanded[i + 1];
       edgeMap.set(key, (edgeMap.get(key) || 0) + 1);
     }
   });
@@ -3691,137 +3664,237 @@ function renderSankey() {
     return { source, target, value };
   });
 
-  // Columns are dynamic: only ones with at least one reached node take up
-  // space, so an unused stage (e.g. nobody's ever logged a Recruiter round, or
-  // — now — nothing sitting in Plan) doesn't reserve dead space.
-  const colNodes = SANKEY_COLUMN_DEFS
-    .map(cd => cd.order.filter(s => (reached[s] || 0) > 0).map(s => ({ status: s, value: reached[s] })))
-    .filter(list => list.length > 0);
+  // ── Columns ── only stages somebody reached take up space; outcomes share
+  // the last column, and each In Progress node sits right after its stage.
+  const stages = SANKEY_MAINLINE.filter(s => reached[s]);
+  const lastCol = stages.length;
+  const kindOf = id => id.split(':')[0];
+  const colOf = id => {
+    if (kindOf(id) === 'active') return stages.indexOf(id.slice('active:'.length)) + 1;
+    const i = stages.indexOf(id);
+    return i >= 0 ? i : lastCol;
+  };
 
-  const W = 880, H = 500;
-  const padL = 44, padR = 44, padT = 26, padB = 16;
-  const nodeW = 14, nodeGap = 20;
-  const plotW = W - padL - padR, plotH = H - padT - padB;
-  const numCols = colNodes.length;
+  const W = 880, padL = 72, padR = 92, padY = 14, nodeW = 14;
+  const laneGap = 12;     // clear space between neighbouring ribbons/nodes
+  const labelH = 38;      // a node never gets less vertical room than its label
+  const colX = c => padL + c * (W - padL - padR - nodeW) / lastCol;
+  const scale = Math.min(26, 240 / reached.applied);
 
-  const maxColTotal = Math.max(1, ...colNodes.map(list => list.reduce((s, n) => s + n.value, 0)));
-  const maxNodesInCol = Math.max(1, ...colNodes.map(list => list.length));
-  const scale = (plotH - (maxNodesInCol - 1) * nodeGap) / maxColTotal;
+  // ── Slots ── every column holds an ordered list of slots: its real nodes,
+  // plus a placeholder for each ribbon passing through on its way to a later
+  // column. Ribbons therefore get reserved space instead of being drawn over
+  // whatever is in between.
+  const nodes = {};
+  Object.keys(reached).forEach(id => {
+    nodes[id] = { id, col: colOf(id), value: reached[id], inH: 0, outH: 0 };
+  });
+  edges.forEach(e => {
+    e.h = Math.max(e.value * scale, 1.5);
+    e.c0 = nodes[e.source].col;
+    e.c1 = nodes[e.target].col;
+    nodes[e.source].outH += e.h;
+    nodes[e.target].inH += e.h;
+    e.slots = [nodes[e.source]];
+    for (let c = e.c0 + 1; c < e.c1; c++) e.slots.push({ edge: e, col: c, h: e.h });
+    e.slots.push(nodes[e.target]);
+  });
+  Object.values(nodes).forEach(n => { n.h = Math.max(n.inH, n.outH); });
+  const columns = Array.from({ length: lastCol + 1 }, (_, c) => [
+    ...Object.values(nodes).filter(n => n.col === c),
+    ...edges.flatMap(e => e.slots.filter(s => s.edge && s.col === c)),
+  ]);
 
-  const nodePos = {};
-  colNodes.forEach((list, ci) => {
-    const nodesH = list.reduce((s, n) => s + Math.max(n.value * scale, 2), 0);
-    // Columns with more than one node spread out to use the full plot height
-    // (large gaps between Rejected/Offer/Ghosted) instead of clustering
-    // tightly around the vertical center - that clustering was forcing their
-    // incoming ribbons to converge into a cramped space and cross each other.
-    // Single-node columns (Applied, and any interview sub-stage on its own) stay centered as before.
-    const gap = list.length > 1 ? Math.max(0, (plotH - nodesH) / (list.length - 1)) : 0;
-    const totalH = nodesH + gap * Math.max(0, list.length - 1);
-    let y = padT + (plotH - totalH) / 2;
-    const x = padL + ci * (plotW - nodeW) / (numCols - 1);
-    list.forEach(n => {
-      const h = Math.max(n.value * scale, 2);
-      nodePos[n.status] = { x, y, h, col: ci, value: n.value };
-      y += h + gap;
+  // ── Vertical order ── top to bottom: Rejected, main lane, In Progress,
+  // Ghosted, then Applied's own In Progress. Ribbons from earlier stages stay
+  // on the outside so later ones branch off inside them without crossing.
+  // The one case with no crossing-free order is an entry that skips a round
+  // others logged; those ribbons ("skips") pass above or below the skipped
+  // node, whichever side crosses the least.
+  const skips = edges.filter(e => e.c1 - e.c0 > 1 && e.target !== 'rejected' && e.target !== 'ghosted');
+  const slotKey = s => {
+    const from = s.edge ? s.edge.c0 : 0, to = s.edge ? s.edge.c1 : 0;
+    const id = s.edge ? s.edge.target : s.id;
+    if (id === 'rejected') return [0, from, 0];
+    if (id === 'ghosted') return [5, -from, 0];
+    if (id === 'active:applied') return [6, 0, 0];
+    if (kindOf(id) === 'active') return [4, 0, 0];
+    if (!s.edge) return [2, 0, 0];
+    return s.edge.above ? [1, from, -to] : [3, -from, to];
+  };
+  const applyOrder = () => columns.forEach(list => {
+    list.forEach(s => { s.key = slotKey(s); });
+    list.sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2]);
+    list.forEach((s, i) => { s.order = i; });
+  });
+  const segments = Array.from({ length: lastCol }, (_, c) =>
+    edges.filter(e => e.c0 <= c && e.c1 > c).map(e => ({ e, i: c - e.c0, a: e.slots[c - e.c0], b: e.slots[c - e.c0 + 1] })));
+  const crossingCost = () => {
+    let cost = 0;
+    segments.forEach(segs => segs.forEach((p, i) => segs.slice(i + 1).forEach(q => {
+      if ((p.a.order - q.a.order) * (p.b.order - q.b.order) < 0) cost += p.e.value * q.e.value;
+    })));
+    return cost;
+  };
+  let bestMask = 0, bestCost = Infinity;
+  const applyMask = mask => { skips.forEach((e, i) => { e.above = !(mask >> i & 1); }); applyOrder(); };
+  for (let mask = 0; mask < (1 << skips.length) && bestCost > 0; mask++) { // at most 7 skips exist
+    applyMask(mask);
+    const cost = crossingCost();
+    if (cost < bestCost) { bestCost = cost; bestMask = mask; }
+  }
+  applyMask(bestMask);
+
+  // Where each ribbon attaches, as an offset from its node's vertical middle,
+  // stacked in the same order as the slots it leads to / comes from.
+  Object.values(nodes).forEach(n => {
+    let y = -n.outH / 2;
+    edges.filter(e => e.source === n.id).sort((a, b) => a.slots[1].order - b.slots[1].order)
+      .forEach(e => { e.outOff = y + e.h / 2; y += e.h; });
+    y = -n.inH / 2;
+    const prev = e => e.slots[e.slots.length - 2].order;
+    edges.filter(e => e.target === n.id).sort((a, b) => prev(a) - prev(b))
+      .forEach(e => { e.inOff = y + e.h / 2; y += e.h; });
+  });
+
+  // ── Vertical positions (slot.y = middle) ── the main lane follows its
+  // thickest incoming ribbon so it runs level; outcomes go above and below.
+  nodes.applied.y = 0;
+  [...stages.slice(1), 'offer'].forEach(id => {
+    if (!nodes[id]) return;
+    const main = edges.filter(e => e.target === id).sort((a, b) => b.h - a.h)[0];
+    nodes[id].y = nodes[main.source].y + main.outOff - main.inOff;
+  });
+  const half = nodes.applied.h / 2;
+  if (nodes.rejected) nodes.rejected.y = -half - nodes.rejected.h / 2;
+  if (nodes.ghosted) nodes.ghosted.y = half + nodes.ghosted.h / 2;
+  Object.values(nodes).forEach(n => {
+    if (kindOf(n.id) !== 'active') return;
+    const e = edges.find(x => x.target === n.id);
+    n.y = nodes[e.source].y + e.outOff + (e.source === 'applied' ? n.h / 2 : 0);
+  });
+  // Push neighbours outward from the main-lane node until nothing touches.
+  const room = s => (s.edge ? s.h : Math.max(s.h, labelH)) / 2;
+  const separate = list => {
+    const pivot = Math.max(0, list.findIndex(s => !s.edge && s.key[0] === 2));
+    for (let i = pivot - 1; i >= 0; i--) {
+      list[i].y = Math.min(list[i].y, list[i + 1].y - room(list[i + 1]) - laneGap - room(list[i]));
+    }
+    for (let i = pivot + 1; i < list.length; i++) {
+      list[i].y = Math.max(list[i].y, list[i - 1].y + room(list[i - 1]) + laneGap + room(list[i]));
+    }
+  };
+  separate(columns[lastCol]);
+  edges.forEach(e => {
+    const y0 = nodes[e.source].y + e.outOff, y1 = nodes[e.target].y + e.inOff;
+    e.slots.forEach((s, i) => {
+      if (s.edge !== e) return;
+      const t = i / (e.slots.length - 1);
+      s.y = y0 + (y1 - y0) * t * t * (3 - 2 * t);
     });
   });
+  columns.slice(0, lastCol).forEach(separate);
 
-  // Stable stacking order so repeated ribbons at a node don't jump around
-  // *and* so ribbons don't needlessly cross each other. Every node has a
-  // fixed left-to-right rank (SANKEY_NODE_RANK); edges are sorted primarily
-  // by their *target's* rank so a bundle's ribbons fan out in the same
-  // top-to-bottom order the destination column itself uses, and secondarily
-  // by source rank as a tiebreaker. This generalizes the original two-source
-  // (Applied/Interview) heuristic to however many interview sub-stages a
-  // given entry set actually uses.
-  const edgeRank = ({ source, target }) => {
-    const t = SANKEY_NODE_RANK[target] ?? 0;
-    const s = SANKEY_NODE_RANK[source] ?? 0;
-    return t + s * 0.001;
+  // ── Ribbon curves ── a ribbon is level where it meets a node, and may slope
+  // through the columns it only passes. With zero slope, ribbons in the same
+  // order can't touch (they share one easing curve), so start from smooth
+  // slopes and flatten a column only where that would make neighbours collide.
+  const ease = columns.map(() => 1);
+  const segW = lastCol ? colX(1) - colX(0) - nodeW : 0;
+  const slopeAt = (e, i) => {
+    if (i === 0 || i === e.slots.length - 1) return 0;
+    const yAt = k => k === 0 ? e.slots[0].y + e.outOff
+      : k === e.slots.length - 1 ? e.slots[k].y + e.inOff : e.slots[k].y;
+    const before = yAt(i) - yAt(i - 1), after = yAt(i + 1) - yAt(i);
+    if (before * after <= 0) return 0; // a peak or dip stays level
+    return ease[e.c0 + i] * Math.sign(before) * Math.min(Math.abs(before), Math.abs(after)) / (segW + nodeW);
   };
-  edges.sort((a, b) => edgeRank(a) - edgeRank(b));
+  // Middle-of-ribbon control points for the stretch between slots i and i+1.
+  const curve = (e, i) => {
+    const a = e.slots[i], b = e.slots[i + 1], m0 = slopeAt(e, i), m1 = slopeAt(e, i + 1);
+    const y0 = a.edge ? a.y + m0 * nodeW / 2 : a.y + e.outOff;
+    const y1 = b.edge ? b.y - m1 * nodeW / 2 : b.y + e.inOff;
+    return [y0, y0 + m0 * segW / 2, y1 - m1 * segW / 2, y1];
+  };
+  const bez = (p, t) => { const u = 1 - t; return u*u*u*p[0] + 3*u*u*t*p[1] + 3*u*t*t*p[2] + t*t*t*p[3]; };
+  const collides = segs => {
+    const cs = segs.map(s => ({ s, p: curve(s.e, s.i) }));
+    return cs.some((u, i) => cs.slice(i + 1).some(v => {
+      const da = u.p[0] - v.p[0], db = u.p[3] - v.p[3];
+      if (da * db <= 0) return false; // a genuine crossing, not a collision
+      const need = (u.s.e.h + v.s.e.h) / 2 - 0.01;
+      for (let k = 1; k < 20; k++) {
+        if ((bez(u.p, k / 20) - bez(v.p, k / 20)) * Math.sign(da) < need) return true;
+      }
+      return false;
+    }));
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    segments.forEach((segs, c) => {
+      if (ease[c] + ease[c + 1] === 0 || !collides(segs)) return;
+      ease[c] = Math.max(0, ease[c] - 0.125);
+      ease[c + 1] = Math.max(0, ease[c + 1] - 0.125);
+      changed = true;
+    });
+  }
 
-  // Ribbons are centered on each node rather than stacked from the top: work
-  // out how thick the full outgoing bundle (and separately, the incoming
-  // bundle) is at every node, then start each cursor half that thickness
-  // above the node's vertical middle so the bundle straddles the center and
-  // branches outward instead of hugging the top edge.
-  const linkThickness = edges.map(({ value }) => Math.max(value * scale, 1.2));
-  const outTotal = {}, inTotal = {};
-  edges.forEach(({ source, target }, i) => {
-    outTotal[source] = (outTotal[source] || 0) + linkThickness[i];
-    inTotal[target] = (inTotal[target] || 0) + linkThickness[i];
-  });
-  const outCursor = {}, inCursor = {};
-  Object.keys(nodePos).forEach(k => {
-    const mid = nodePos[k].y + nodePos[k].h / 2;
-    outCursor[k] = mid - (outTotal[k] || 0) / 2;
-    inCursor[k] = mid - (inTotal[k] || 0) / 2;
-  });
-
+  // Shift everything into view; the diagram is as tall as its content needs.
+  const allSlots = columns.flat();
+  const top = Math.min(...allSlots.map(s => s.y - room(s))) - padY;
+  const H = Math.max(...allSlots.map(s => s.y + room(s))) + padY - top;
   const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const pt = (x, y) => `${x.toFixed(1)},${(y - top).toFixed(1)}`;
 
   let linksSvg = '';
-  edges.forEach(({ source, target, value }, i) => {
-    const sp = nodePos[source], tp = nodePos[target];
-    if (!sp || !tp) return;
-    const thickness = linkThickness[i];
-    const sy0 = outCursor[source], sy1 = sy0 + thickness;
-    const ty0 = inCursor[target], ty1 = ty0 + thickness;
-    outCursor[source] += thickness;
-    inCursor[target] += thickness;
-
-    const x1 = sp.x + nodeW, x2 = tp.x;
-    const midX = (x1 + x2) / 2;
-    const color = SANKEY_COLOR[target] || 'var(--muted)';
-    const isActive = target === 'active';
-    const d = `M ${x1},${sy0.toFixed(1)} C ${midX.toFixed(1)},${sy0.toFixed(1)} ${midX.toFixed(1)},${ty0.toFixed(1)} ${x2},${ty0.toFixed(1)} `
-            + `L ${x2},${ty1.toFixed(1)} C ${midX.toFixed(1)},${ty1.toFixed(1)} ${midX.toFixed(1)},${sy1.toFixed(1)} ${x1},${sy1.toFixed(1)} Z`;
-    const sourceLabel = sankeyLabel(source);
-    const targetLabel = sankeyLabel(target);
-    // Ribbons into "Still Active" are dashed and faded relative to real
-    // outcomes (Rejected/Offer/Ghosted) - this hasn't resolved yet, so it
-    // shouldn't visually read as one of the settled results.
-    // Fill opacity is kept fairly low so 2-3 overlapping ribbons in a
-    // crossing zone don't stack into a muddy, unreadable blob - but a
-    // visible, higher-opacity stroke means each ribbon still has a crisp
-    // traceable edge even where fills overlap, so you can follow a single
-    // flow through a crossing by its outline when the fill blend gets busy.
+  edges.sort((a, b) => b.value - a.value).forEach(e => {
+    const upper = [], lower = [];
+    for (let i = 0; i < e.slots.length - 1; i++) {
+      const xa = colX(e.c0 + i) + nodeW, xb = xa + segW, xm = (xa + xb) / 2;
+      const [y0, y1, y2, y3] = curve(e, i), r = e.h / 2;
+      upper.push(`${i ? 'L' : 'M'} ${pt(xa, y0 - r)} C ${pt(xm, y1 - r)} ${pt(xm, y2 - r)} ${pt(xb, y3 - r)}`);
+      lower.unshift(`L ${pt(xb, y3 + r)} C ${pt(xm, y2 + r)} ${pt(xm, y1 + r)} ${pt(xa, y0 + r)}`);
+    }
+    const kind = kindOf(e.target);
+    const isActive = kind === 'active';
+    const color = SANKEY_COLOR[kind] || 'var(--muted)';
+    // Ribbons into In Progress are dashed and faded relative to real outcomes:
+    // they haven't resolved yet, so they shouldn't read as settled results.
     const fillOpacity = isActive ? '0.12' : '0.22';
     const strokeOpacity = isActive ? '0.55' : '0.8';
     const dashAttr = isActive ? ' stroke-dasharray="4,3"' : '';
-    const title = isActive
-      ? `${esc(sourceLabel)} \u2192 Still open: ${value} opportunit${value === 1 ? 'y' : 'ies'} awaiting a response`
-      : `${esc(sourceLabel)} \u2192 ${esc(targetLabel)}: ${value} opportunit${value === 1 ? 'y' : 'ies'}`;
-    linksSvg += `<path class="sankey-link" d="${d}" fill="${color}" fill-opacity="${fillOpacity}" stroke="${color}" stroke-opacity="${strokeOpacity}" stroke-width="1"${dashAttr}>`
+    const noun = `${e.value} opportunit${e.value === 1 ? 'y' : 'ies'}`;
+    const title = `${sankeyLabel(e.source)} \u2192 ${sankeyLabel(kind)}: ${noun}${isActive ? ' awaiting a response' : ''}`;
+    linksSvg += `<path class="sankey-link" data-link="${e.source}>${e.target}" d="${upper.join(' ')} ${lower.join(' ')} Z" fill="${color}" fill-opacity="${fillOpacity}" stroke="${color}" stroke-opacity="${strokeOpacity}" stroke-width="1"${dashAttr}>`
               + `<title>${esc(title)}</title></path>`;
   });
 
   let nodesSvg = '';
-  Object.entries(nodePos).forEach(([status, p]) => {
-    const color = SANKEY_COLOR[status] || 'var(--muted)';
-    const label = sankeyLabel(status);
-    const isActive = status === 'active';
-    const cx = p.x + nodeW / 2;
-    // Left column labels left-align and right column labels right-align (from
-    // the node edge outward) so long labels don't run past the SVG bounds;
-    // interior columns stay centered above the bar.
-    const anchor = p.col === 0 ? 'start' : (p.col === numCols - 1 ? 'end' : 'middle');
-    const labelX = p.col === 0 ? p.x : (p.col === numCols - 1 ? p.x + nodeW : cx);
-    // "Still Active" gets a dashed outline instead of a solid fill - it's a
-    // holding bucket for open opportunities, not a resolved outcome like its
-    // column-mates (Rejected/Offer/Ghosted), so it shouldn't look like one.
-    const rectAttrs = isActive
+  Object.values(nodes).forEach(n => {
+    const kind = kindOf(n.id);
+    const color = SANKEY_COLOR[kind] || 'var(--muted)';
+    const label = sankeyLabel(kind);
+    const x = colX(n.col), y = n.y - top;
+    // In Progress gets a dashed outline instead of a solid fill - it's a
+    // holding bucket for open opportunities, not a resolved outcome.
+    const rectAttrs = kind === 'active'
       ? `fill="none" stroke="${color}" stroke-width="1.5" stroke-dasharray="3,2"`
       : `fill="${color}"`;
-    const labelSuffix = isActive ? ' (open)' : '';
-    nodesSvg += `<rect x="${p.x}" y="${p.y.toFixed(1)}" width="${nodeW}" height="${p.h.toFixed(1)}" rx="3" ${rectAttrs}>`
-              + `<title>${esc(label)}: ${p.value}</title></rect>`
-              + `<text class="sankey-node-label" x="${labelX}" y="${(p.y - 8).toFixed(1)}" text-anchor="${anchor}">${esc(label)}${labelSuffix} \u00b7 ${p.value}</text>`;
+    // Labels sit beside the bar: left of Applied, right of everything else,
+    // with a translucent backing where ribbons may run underneath.
+    const first = n.col === 0;
+    const labelX = first ? x - 8 : x + nodeW + 8;
+    const anchor = first ? 'end' : 'start';
+    const labelW = Math.max(label.length * 6.6, String(n.value).length * 11) + 8;
+    const backing = !first && n.col < lastCol
+      ? `<rect class="sankey-label-bg" x="${(labelX - 4).toFixed(1)}" y="${(y - labelH / 2).toFixed(1)}" width="${labelW.toFixed(1)}" height="${labelH}" rx="4"/>` : '';
+    nodesSvg += `<rect x="${x.toFixed(1)}" y="${(y - n.h / 2).toFixed(1)}" width="${nodeW}" height="${n.h.toFixed(1)}" rx="${Math.min(3, n.h / 2)}" ${rectAttrs}>`
+              + `<title>${esc(label)}: ${n.value}</title></rect>${backing}`
+              + `<text class="sankey-node-count" x="${labelX.toFixed(1)}" y="${(y - 1).toFixed(1)}" text-anchor="${anchor}">${n.value}</text>`
+              + `<text class="sankey-node-label" x="${labelX.toFixed(1)}" y="${(y + 14).toFixed(1)}" text-anchor="${anchor}">${esc(label)}</text>`;
   });
 
-  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="min-width:640px;max-width:100%;height:auto;display:block">${linksSvg}${nodesSvg}</svg>`;
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H.toFixed(1)}" width="100%" style="min-width:640px;max-width:100%;height:auto;display:block">${linksSvg}${nodesSvg}</svg>`;
 }
 
 

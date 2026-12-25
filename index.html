@@ -1015,9 +1015,10 @@
   }
   .bulk-empty-hint { color: var(--muted); font-size: 13px; padding: 14px 2px; }
   .bulk-preview-row {
-    display: flex; gap: 6px; align-items: center;
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
     padding: 6px 2px; border-bottom: 1px dashed var(--border);
   }
+  .bulk-preview-row .import-preview-flag { flex-basis: 100%; }
   .bulk-preview-row:last-child { border-bottom: none; }
   .bulk-preview-row input, .bulk-preview-row select {
     padding: 6px 8px; font-size: 13px; border: 1px solid var(--border);
@@ -1175,6 +1176,33 @@
   .dup-warning.show { display: block; }
   .dup-warning-actions { display: flex; gap: 8px; margin-top: 8px; }
   .dup-warning-actions .ctrl-btn { padding: 6px 12px; font-size: 13px; }
+
+  /* COMPANY NAME MATCHING */
+  .company-hint { display: none; font-size: 12px; color: var(--amber); margin-top: 4px; line-height: 1.4; }
+  .company-hint.show { display: block; }
+  .company-hint button {
+    background: none; border: none; padding: 0; font: inherit; color: var(--accent);
+    text-decoration: underline; cursor: pointer;
+  }
+  .company-names-notice {
+    display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: var(--amber-bg); color: var(--amber); border: 1px solid var(--amber);
+    border-radius: var(--radius-sm); padding: 10px 14px; font-size: 13px; margin-bottom: 1rem;
+  }
+  .company-names-notice.show { display: flex; }
+  .company-merge-list { max-height: 50vh; overflow-y: auto; }
+  .company-merge-row {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 10px 2px; border-bottom: 1px dashed var(--border); font-size: 13px;
+  }
+  .company-merge-row:last-child { border-bottom: none; }
+  .company-merge-row > input { margin-top: 3px; cursor: pointer; }
+  .company-merge-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .company-merge-keep { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--muted); }
+  .company-merge-keep select {
+    flex: 1; min-width: 0; padding: 6px 8px; font: inherit; color: var(--text);
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  }
 
   /* MOMENTUM INDICATOR */
   .stat-momentum {
@@ -1516,6 +1544,12 @@
     </div>
   </div>
 
+  <!-- Shown when the same company is tracked under more than one name -->
+  <div class="company-names-notice" id="company-names-notice">
+    <span id="company-names-notice-text"></span>
+    <button class="ctrl-btn primary" onclick="openCompanyMerge()">Review &amp; combine</button>
+  </div>
+
   <!-- CONTROLS -->
   <div class="controls">
     <!-- Row 1: search + filters -->
@@ -1628,6 +1662,7 @@
                oninput="onCompanyInput()" onkeydown="onCompanyKeydown(event)"
                onfocus="onCompanyInput()" onblur="onCompanyBlur()" />
         <div class="company-suggest" id="company-suggest"></div>
+        <div class="company-hint" id="company-hint" aria-live="polite"></div>
       </div>
       <div class="form-field">
         <label>Role</label>
@@ -1921,6 +1956,22 @@
   </div>
 </div>
 
+<!-- COMBINE COMPANY NAMES MODAL -->
+<div class="modal-overlay" id="company-merge-modal" onclick="if (event.target === this) closeCompanyMerge()">
+  <div class="modal-box wide">
+    <div class="modal-title">
+      Combine company names
+      <em>Every application is kept. Only the company name changes.</em>
+    </div>
+    <div class="company-merge-list" id="company-merge-list"></div>
+    <p style="font-size:12px;color:var(--muted);margin-top:10px;">Uncheck any that are really different companies. They stay separate and won't be suggested again in this browser.</p>
+    <div class="modal-actions">
+      <button class="ctrl-btn" onclick="closeCompanyMerge()">Cancel</button>
+      <button class="ctrl-btn primary" onclick="applyCompanyMerge()">Apply</button>
+    </div>
+  </div>
+</div>
+
 <!-- RESTORE BACKUP MODAL -->
 <div class="modal-overlay" id="restore-modal" onclick="if (event.target === this) closeRestoreModal()">
   <div class="modal-box">
@@ -2176,7 +2227,7 @@ let editId = null; // id of the entry being edited; set while the add-form is be
 // Bump this on every deployed change — shown in the header so it's obvious
 // (e.g. after a GitHub Pages push) whether the live site is running the
 // latest version or a stale cached copy.
-const APP_VERSION = 'v1.39';
+const APP_VERSION = 'v1.40';
 const APP_OWNER = 'Naveen Koshy';
 
 const STORAGE_KEY = 'intern_tracker_v2';
@@ -4311,6 +4362,7 @@ function holdNoteBeingTyped() {
 }
 function renderAll() {
   updateEmptyAppState();
+  updateCompanyNotice();
   updateStats();
   renderInsights();
   buildHeatmap();
@@ -4477,6 +4529,209 @@ function bulkDeleteSelected() {
   if (n) showUndoToast(`Removed ${n} application${n !== 1 ? 's' : ''}`);
 }
 
+// ─── One name per company ────────────────────────────────────────────────────
+// "RocketLab" / "Rocket Lab" and "Impulse" / "Impulse Space" are one company.
+// New names are matched to the ones already tracked before they're saved, and
+// variants that got in earlier (or by sync/restore) can be combined in one go.
+// Two levels of match:
+//   spelling - same letters, ignoring case, spacing, punctuation, "Inc" etc.
+//   short    - one name is the other minus trailing words like "Space"
+const SEPARATE_KEY = 'intern_separate_companies'; // pairs the user says are different companies
+const COMPANY_LEGAL_WORDS = new Set(['inc','incorporated','llc','ltd','limited','corp','corporation','co','company','plc','gmbh']);
+const COMPANY_DESCRIPTORS = new Set(['space','aerospace','industries','technologies','technology','systems']);
+// Too vague to identify a company once its last word is dropped ("United Technologies").
+const COMPANY_VAGUE_WORDS = new Set(['united','general','applied','advanced','american','national','international','global','first','universal','standard']);
+
+const companyStemCache = new Map();
+// Spelling key of the name, followed by the keys of its shorter forms.
+function companyStems(name) {
+  if (companyStemCache.has(name)) return companyStemCache.get(name);
+  const split = str => str.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/&/g, ' and ').replace(/['’.]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // "(ULA)" after "United Launch Alliance" adds nothing; "NASA (Glenn)" does.
+  const initials = split(name.replace(/\([^)]*\)/g, ' ')).map(w => w[0]).join('');
+  let words = split(name.replace(/\(([^)]*)\)/g, (m, x) => split(x).join('') === initials ? ' ' : m));
+  if (words.length > 1 && words[0] === 'the') words = words.slice(1);
+  while (words.length > 1 && COMPANY_LEGAL_WORDS.has(words[words.length - 1])) words = words.slice(0, -1);
+  const stems = [words.join('') || name.trim().toLowerCase()];
+  while (words.length > 1 && COMPANY_DESCRIPTORS.has(words[words.length - 1])) {
+    words = words.slice(0, -1);
+    const stem = words.join('');
+    if (stem.length < 3 || (words.length === 1 && COMPANY_VAGUE_WORDS.has(stem))) break;
+    stems.push(stem);
+  }
+  companyStemCache.set(name, stems);
+  return stems;
+}
+const sameSpelling = (a, b) => companyStems(a)[0] === companyStems(b)[0];
+
+const companyPairId = (a, b) => JSON.stringify([a.trim(), b.trim()].sort());
+function readSeparateCompanies() {
+  const list = readJson(SEPARATE_KEY, []);
+  return new Set(Array.isArray(list) ? list : []);
+}
+function keepCompaniesSeparate(pairs) {
+  const all = readSeparateCompanies();
+  pairs.forEach(([a, b]) => all.add(companyPairId(a, b)));
+  try { localStorage.setItem(SEPARATE_KEY, JSON.stringify([...all])); } catch (e) { /* only costs a repeat suggestion */ }
+}
+function sameCompany(a, b, separate) {
+  if (a === b) return true;
+  if (separate.has(companyPairId(a, b))) return false;
+  return companyStems(a).includes(companyStems(b)[0]) || companyStems(b).includes(companyStems(a)[0]);
+}
+
+// Tracked names -> how many applications use each.
+function trackedCompanyCounts(excludeId) {
+  const counts = new Map();
+  entries.forEach(e => {
+    const name = (e.company || '').trim();
+    if (name && !e.sample && e.id !== excludeId) counts.set(name, (counts.get(name) || 0) + 1);
+  });
+  return counts;
+}
+// Which of several names for one company to keep: a well-known spelling, then
+// the most used, then the fullest.
+function pickCompanyName(names, counts) {
+  const known = n => AEROSPACE_COMPANIES.includes(n) ? 1 : 0;
+  return names.slice().sort((a, b) => known(b) - known(a) || (counts.get(b) || 0) - (counts.get(a) || 0)
+    || b.length - a.length || a.localeCompare(b))[0];
+}
+// Groups of two or more names that all match each other.
+function groupCompanyNames(names, separate) {
+  const groups = [];
+  names.slice().sort((a, b) => a.localeCompare(b)).forEach(n => {
+    const g = groups.find(list => list.every(m => sameCompany(m, n, separate)));
+    if (g) g.push(n); else groups.push([n]);
+  });
+  return groups.filter(g => g.length > 1);
+}
+// The name to save for `typed`. Returns it unchanged when nothing matches, or
+// when it could be short for several different companies.
+function resolveCompanyName(typed, opts) {
+  const { excludeId, spellingOnly } = opts || {};
+  const name = (typed || '').trim();
+  const counts = trackedCompanyCounts(excludeId);
+  if (!name || counts.has(name)) return name;
+  const separate = readSeparateCompanies();
+  const matches = [...counts.keys()].filter(n => sameCompany(n, name, separate));
+  const spelling = matches.filter(n => sameSpelling(n, name));
+  const pool = spelling.length ? spelling : spellingOnly ? [] : matches;
+  if (pool.length && pool.every(a => pool.every(b => sameCompany(a, b, separate)))) return pickCompanyName(pool, counts);
+  return AEROSPACE_COMPANIES.find(n => sameSpelling(n, name) && sameCompany(n, name, separate)) || name;
+}
+// Same for a pasted or imported batch, whose rows may also vary among
+// themselves. Notes the original on each changed row so the preview can say so.
+function unifyRowCompanies(rows) {
+  const target = new Map(), counts = new Map(), tracked = trackedCompanyCounts();
+  rows.forEach(r => {
+    r.company = (r.company || '').trim();
+    if (!r.company) return;
+    counts.set(r.company, (counts.get(r.company) || 0) + 1);
+    if (!target.has(r.company)) target.set(r.company, resolveCompanyName(r.company));
+  });
+  const fresh = [...new Set(target.values())].filter(n => !tracked.has(n));
+  groupCompanyNames(fresh, readSeparateCompanies()).forEach(g => {
+    const keep = pickCompanyName(g, counts);
+    target.forEach((to, from) => { if (g.includes(to)) target.set(from, keep); });
+  });
+  rows.forEach(r => {
+    const to = target.get(r.company);
+    if (to && to !== r.company) { r.companyWas = r.company; r.company = to; }
+  });
+  return rows;
+}
+function companyMatchFlag(r) {
+  return r.companyWas
+    ? `<div class="import-preview-flag review">"${esc(r.companyWas)}" was matched to "${esc(r.company)}". Edit the name above if that's wrong.</div>` : '';
+}
+
+// The add/edit form says what a name will be saved as before it's saved.
+let companyKeptAsTyped = '';
+function formCompany() {
+  const typed = document.getElementById('f-company').value.trim();
+  const editing = editId !== null && entries.find(e => e.id === editId);
+  const untouched = editing && typed === (editing.company || '').trim();
+  const match = untouched ? typed : resolveCompanyName(typed, { excludeId: editing ? editId : undefined });
+  return { typed, match, name: companyKeptAsTyped === typed ? typed : match };
+}
+function updateCompanyHint() {
+  const box = document.getElementById('company-hint');
+  const { typed, name } = formCompany();
+  const show = !!typed && name !== typed;
+  box.classList.toggle('show', show);
+  box.innerHTML = show ? `Will be saved as <strong>${esc(name)}</strong>. <button type="button" onclick="keepCompanyAsTyped()">Keep "${esc(typed)}"</button>` : '';
+}
+function keepCompanyAsTyped() {
+  companyKeptAsTyped = document.getElementById('f-company').value.trim();
+  updateCompanyHint();
+  document.getElementById('f-role').focus();
+}
+
+// Combining names that are already tracked.
+let companyMergeGroups = [];
+function findCompanyGroups() {
+  const counts = trackedCompanyCounts();
+  return groupCompanyNames([...counts.keys()], readSeparateCompanies())
+    .map(names => ({ names, counts, keep: pickCompanyName(names, counts) }));
+}
+function updateCompanyNotice() {
+  const groups = viewingOther ? [] : findCompanyGroups();
+  document.getElementById('company-names-notice').classList.toggle('show', groups.length > 0);
+  if (!groups.length) return;
+  const n = groups.length;
+  document.getElementById('company-names-notice-text').textContent =
+    `${n} compan${n === 1 ? 'y is' : 'ies are'} listed under more than one name: `
+    + groups.slice(0, 3).map(g => g.names.join(' / ')).join(', ') + (n > 3 ? `, and ${n - 3} more` : '') + '.';
+}
+function openCompanyMerge() {
+  if (viewingOther) return;
+  companyMergeGroups = findCompanyGroups();
+  if (!companyMergeGroups.length) return;
+  document.getElementById('company-merge-list').innerHTML = companyMergeGroups.map((g, i) => `
+    <div class="company-merge-row">
+      <input type="checkbox" id="company-merge-check-${i}" checked>
+      <div class="company-merge-body">
+        <label for="company-merge-check-${i}">${g.names.map(n => `<strong>${esc(n)}</strong> (${g.counts.get(n)})`).join(' + ')}</label>
+        <div class="company-merge-keep">
+          <label for="company-merge-name-${i}">Name to use</label>
+          <select id="company-merge-name-${i}">
+            ${g.names.map(n => `<option value="${esc(n)}" ${n === g.keep ? 'selected' : ''}>${esc(n)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+    </div>`).join('');
+  document.getElementById('company-merge-modal').classList.add('open');
+}
+function closeCompanyMerge() {
+  document.getElementById('company-merge-modal').classList.remove('open');
+}
+function applyCompanyMerge() {
+  closeCompanyMerge();
+  if (viewingOther) return;
+  const renames = [], separate = [];
+  let combined = 0;
+  companyMergeGroups.forEach((g, i) => {
+    if (!document.getElementById('company-merge-check-' + i).checked) {
+      g.names.forEach((a, x) => g.names.slice(x + 1).forEach(b => separate.push([a, b])));
+      return;
+    }
+    const to = document.getElementById('company-merge-name-' + i).value;
+    combined++;
+    entries.forEach(e => {
+      const from = (e.company || '').trim();
+      if (e.sample || from === to || !g.names.includes(from)) return;
+      renames.push({ id: e.id, from: e.company, to });
+      e.company = to;
+    });
+  });
+  if (separate.length) keepCompaniesSeparate(separate);
+  if (!renames.length) { render(); return; }
+  pendingUndo = { renames };
+  save(); render();
+  showUndoToast(`Combined ${combined} compan${combined === 1 ? 'y' : 'ies'} (${renames.length} application${renames.length === 1 ? '' : 's'} renamed)`, 10000);
+}
+
 // ─── Company autocomplete ────────────────────────────────────────────────────
 // Curated for aerospace/launch-vehicle-heavy application cycles, plus anything
 // you've already tracked, so mass-applying to rocket companies is faster to log.
@@ -4510,11 +4765,15 @@ let companySuggestIdx = -1;
 function onCompanyInput() {
   const input = document.getElementById('f-company');
   const val = input.value.trim();
+  updateCompanyHint();
   if (!val) { closeCompanySuggest(); return; }
 
-  const lower = val.toLowerCase();
+  const lower = val.toLowerCase(), tight = normalizeTight(val);
+  // Offer one name per company: the tracked one, not the built-in spelling of it.
+  const tracked = [...trackedCompanyCounts().keys()], separate = readSeparateCompanies();
   companySuggestList = getCompanySource()
-    .filter(c => c.toLowerCase().includes(lower))
+    .filter(c => c.toLowerCase().includes(lower) || (tight && normalizeTight(c).includes(tight)))
+    .filter(c => tracked.includes(c) || !tracked.some(t => sameCompany(t, c, separate)))
     .sort((a, b) => {
       const aStarts = a.toLowerCase().startsWith(lower) ? 0 : 1;
       const bStarts = b.toLowerCase().startsWith(lower) ? 0 : 1;
@@ -4548,8 +4807,9 @@ function selectCompanySuggest(i) {
   const input = document.getElementById('f-company');
   if (!companySuggestList[i]) return;
   input.value = companySuggestList[i];
+  input.focus(); // reopens the list, so close it after
+  updateCompanyHint();
   closeCompanySuggest();
-  input.focus();
 }
 
 function closeCompanySuggest() {
@@ -4582,6 +4842,7 @@ function onCompanyKeydown(ev) {
     // Autocomplete to the top match, then let Tab continue on to the next field.
     if (companySuggestIdx >= 0 && companySuggestList[companySuggestIdx]) {
       input.value = companySuggestList[companySuggestIdx];
+      updateCompanyHint();
     }
     closeCompanySuggest();
   } else if (ev.key === 'Escape') {
@@ -4610,6 +4871,8 @@ function resetAddFormFields() {
   setFormMoreDetails(false);
   onFormStatusChange();
   dismissDupWarning();
+  companyKeptAsTyped = '';
+  updateCompanyHint();
 }
 
 // ─── Tag picker + interview-stage sub-field ────────────────────────────────
@@ -4671,6 +4934,8 @@ function editEntry(idx) {
   editId = e.id;
   dismissDupWarning();
   document.getElementById('f-company').value = e.company || '';
+  companyKeptAsTyped = '';
+  updateCompanyHint();
   document.getElementById('f-role').value = e.role || '';
   document.getElementById('f-status').value = e.status || 'plan';
   document.getElementById('f-priority').value = e.priority || 'med';
@@ -4805,7 +5070,7 @@ function dismissDupWarning() {
 }
 
 function addEntry(force) {
-  const company = document.getElementById('f-company').value.trim();
+  const { typed, match, name: company } = formCompany();
   if (!company) { showToast('Please enter a company name'); return; }
   const status = document.getElementById('f-status').value;
   const fields = {
@@ -4839,6 +5104,7 @@ function addEntry(force) {
     }
   }
   dismissDupWarning();
+  if (company === typed && match !== typed) keepCompaniesSeparate([[typed, match]]);
 
   const e = editId !== null && entries.find(x => x.id === editId);
   if (e) {
@@ -4868,7 +5134,7 @@ function addEntry(force) {
 // Deleting no longer interrupts with a confirm() dialog — instead the row
 // disappears immediately and an undo toast gives a few seconds to reverse a
 // fat-fingered delete (single row or bulk) before the snapshot is dropped.
-let pendingUndo = null; // [{ entry, idx }] from the last delete
+let pendingUndo = null; // [{ entry, idx }] from the last delete, or { renames } from combining companies
 function removeEntries(ids) {
   const removed = [];
   entries.forEach((entry, idx) => { if (ids.has(entry.id)) removed.push({ entry, idx }); });
@@ -4890,6 +5156,16 @@ function del(i) {
 // Puts back only what was deleted, so anything added or edited since is kept.
 function undoDelete() {
   if (!pendingUndo) return;
+  if (pendingUndo.renames) {
+    pendingUndo.renames.forEach(({ id, from, to }) => {
+      const e = entries.find(x => x.id === id);
+      if (e && e.company === to) e.company = from;
+    });
+    pendingUndo = null;
+    save(); render();
+    showToast('Company names restored');
+    return;
+  }
   const have = new Set(entries.map(e => e.id));
   pendingUndo.forEach(({ entry, idx }) => { if (!have.has(entry.id)) entries.splice(Math.min(idx, entries.length), 0, entry); });
   pendingUndo = null;
@@ -5115,6 +5391,7 @@ function checkCaptureParams() {
   }
   openAddForm();
   document.getElementById('f-company').value = guess.company;
+  updateCompanyHint();
   document.getElementById('f-role').value = guess.role;
   document.getElementById('f-link').value = link;
   if (term) document.getElementById('f-term').value = term;
@@ -5170,7 +5447,7 @@ function parseBulkText(text) {
 }
 
 function onBulkInputChange() {
-  bulkRows = parseBulkText(document.getElementById('bulk-input').value);
+  bulkRows = unifyRowCompanies(parseBulkText(document.getElementById('bulk-input').value));
   renderBulkPreview();
 }
 
@@ -5197,6 +5474,7 @@ function renderBulkPreview() {
       </select>
       <input type="number" class="bulk-year-input" value="${esc(r.termYear)}" oninput="updateBulkRow(${i},'termYear',this.value)" placeholder="Year">
       <button class="bulk-remove-btn" onclick="removeBulkRow(${i})" title="Remove this row">✕</button>
+      ${companyMatchFlag(r)}
     </div>
   `).join('');
   countLabel.textContent = bulkRows.length + ' entr' + (bulkRows.length === 1 ? 'y' : 'ies') + ' ready to add';
@@ -5207,6 +5485,7 @@ function renderBulkPreview() {
 function updateBulkRow(i, key, val) {
   if (!bulkRows[i]) return;
   bulkRows[i][key] = val;
+  if (key === 'company') bulkRows[i].companyWas = '';
 }
 
 function removeBulkRow(i) {
@@ -5221,7 +5500,7 @@ function commitBulkAdd() {
   const priority = document.getElementById('bulk-default-priority').value;
   validRows.forEach(r => {
     const entry = {
-      company: r.company.trim(),
+      company: resolveCompanyName(r.company, { spellingOnly: true }),
       role: (r.role || '').trim(),
       status,
       priority,
@@ -5660,6 +5939,7 @@ function importGoToPreview() {
       appliedTs: dateApplied.ts,
     };
   }).filter(r => r.company);
+  unifyRowCompanies(previewRows); // before the check below, which compares names
 
   // Flag anything that already looks like it's in the tracker, so it's easy
   // to spot in the preview and drop before committing (avoids re-import dupes).
@@ -5697,6 +5977,7 @@ function renderImportPreview() {
       <input type="number" value="${esc(r.termYear)}" oninput="updateImportRow(${i},'termYear',this.value)" placeholder="Yr">
       <input type="date" value="${esc(r.deadline)}" oninput="updateImportRow(${i},'deadline',this.value)">
       <button class="bulk-remove-btn" onclick="removeImportRow(${i})" title="Remove this row">✕</button>
+      ${companyMatchFlag(r)}
       ${r.needsReview ? `<div class="import-preview-flag review">⚠ Couldn't confidently match a status — check this one</div>` : ''}
       ${r.deadlineReview ? `<div class="import-preview-flag review">⚠ Deadline "${esc(r.deadlineReview)}" has no year or isn't a valid date — left blank, fill it in above</div>` : ''}
       ${r.dateAppliedReview ? `<div class="import-preview-flag review">⚠ Date Applied "${esc(r.dateAppliedReview)}" has no year or isn't a valid date — left blank, so it will be logged as today unless you go back and fix it</div>` : ''}
@@ -5710,6 +5991,7 @@ function renderImportPreview() {
 function updateImportRow(i, key, val) {
   if (!importState.previewRows[i]) return;
   importState.previewRows[i][key] = val;
+  if (key === 'company') importState.previewRows[i].companyWas = '';
   if (key === 'status') importState.previewRows[i].needsReview = false;
   if (key === 'deadline' && val) importState.previewRows[i].deadlineReview = '';
 }
@@ -5729,7 +6011,7 @@ function commitImport() {
 
   rows.forEach(r => {
     const entry = {
-      company: r.company.trim(),
+      company: resolveCompanyName(r.company, { spellingOnly: true }),
       role: (r.role || '').trim(),
       status: r.status,
       priority: r.priority,
@@ -5842,6 +6124,7 @@ document.addEventListener('keydown', (ev) => {
     document.getElementById('add-form').classList.remove('open');
     document.getElementById('bulk-modal').classList.remove('open');
     closeRestoreModal();
+    closeCompanyMerge();
     document.getElementById('bulk-deadline-modal').classList.remove('open');
     document.getElementById('import-modal').classList.remove('open');
     document.getElementById('shortcuts-overlay').classList.remove('open');

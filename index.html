@@ -2692,7 +2692,11 @@ function getStreak() {
 // ─── Deadline helpers ─────────────────────────────────────────────────────────
 function deadlineDiff(d) {
   if (!d) return null;
-  return Math.ceil((new Date(d) - new Date()) / 86400000);
+  // Whole local calendar days. A bare new Date(d) parses as UTC, which shifts
+  // the day in the evening. Noon to noon, rounded, absorbs DST changes.
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
+  return Math.round((new Date(d + 'T12:00:00') - today) / 86400000);
 }
 function deadlineDisplay(d) {
   const diff = deadlineDiff(d);
@@ -2727,10 +2731,14 @@ function termFullLabel(e) {
 function setSort(key) {
   if (sortKey === key) sortAsc = !sortAsc;
   else { sortKey = key; sortAsc = true; }
+  applySort();
+}
+// Shows the current sort without toggling it (also used on page load).
+function applySort() {
   ['company','term','priority','deadline'].forEach(k => {
     document.getElementById('sort-' + k).textContent = '';
   });
-  document.getElementById('sort-' + key).textContent = sortAsc ? ' ↑' : ' ↓';
+  document.getElementById('sort-' + sortKey).textContent = sortAsc ? ' ↑' : ' ↓';
   render();
 }
 
@@ -5844,7 +5852,7 @@ document.addEventListener('DOMContentLoaded', () => {
     saveGoal(this.value);
     render();
   });
-  setSort('priority');
+  applySort();
 
   // Kanban board only scrolls horizontally, but a plain mouse wheel only
   // reports vertical delta — without this, wheeling over the board does

@@ -5527,15 +5527,37 @@ function normalizeImportYear(text) {
 
 // Parses whatever date-ish text a sheet exported (MM/DD/YYYY, "Jan 5 2026",
 // ISO, etc.) into the YYYY-MM-DD format the date <input> and internal
-// timestamps expect. Returns '' if it can't make sense of it, rather than
-// guessing and silently mis-dating history.
+// timestamps expect. The parts are read directly and never handed to
+// new Date(text), which treats ISO dates as UTC (a day early in the US) and
+// fills in 2001 when the year is missing. A date with no year, or one that
+// can't be read, comes back blank with needsReview set. Text with no digits
+// ("Rolling", "TBD") is just blank.
+const IMPORT_MONTHS = 'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+const IMPORT_DATE_PREFIX = new RegExp(`^\\D*?(?=\\b(?:${IMPORT_MONTHS})\\b|\\d)`); // "Monday, ", "Due "
+const IMPORT_DATE_PATTERNS = [
+  /^(?<y>\d{4})[-\/.](?<m>\d{1,2})(?:[-\/.](?<d>\d{1,2}))?$/,                                        // 2027-03-01
+  /^(?<m>\d{1,2})[-\/.](?<d>\d{1,2})[-\/.](?<y>\d{4}|\d{2})$/,                                       // 3/1/2027, 3/1/27
+  new RegExp(`^(?<mon>${IMPORT_MONTHS})[\\s.,-]+(?:(?<d>\\d{1,2})(?:st|nd|rd|th)?[\\s.,-]+)?(?<y>\\d{4})$`), // Jan 5 2026, Jan 2026
+  new RegExp(`^(?<mon>${IMPORT_MONTHS})\\.?\\s+(?<d>\\d{1,2})(?:st|nd|rd|th)?(?:,\\s*|\\s+)'?(?<y>\\d{2})$`), // Jan 5, 26
+  new RegExp(`^(?<d>\\d{1,2})(?:st|nd|rd|th)?[\\s-]+(?<mon>${IMPORT_MONTHS})[\\s.,-]+'?(?<y>\\d{4}|\\d{2})$`), // 5-Jan-26
+];
 function normalizeImportDate(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return { iso: '', ts: null };
-  const d = new Date(raw);
-  if (isNaN(d.getTime())) return { iso: '', ts: null };
-  const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  return { iso, ts: d.getTime() };
+  const raw = String(text || '').trim().toLowerCase();
+  const failed = { iso: '', ts: null, needsReview: /\d/.test(raw) };
+  const datePart = raw
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/(?:t|,|\s|\bat\b)+(?:\d{1,2}:\d{2}.*|\d{1,2}\s*[ap]\.?m\b.*)$/, '') // drop any time of day
+    .replace(IMPORT_DATE_PREFIX, '')
+    .trim();
+  const match = IMPORT_DATE_PATTERNS.map(re => datePart.match(re)).find(Boolean);
+  if (!match) return failed;
+  const { y, m, mon, d } = match.groups;
+  const year = y.length === 2 ? Number(y) + (Number(y) < 50 ? 2000 : 1900) : Number(y);
+  const month = mon ? 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(mon.slice(0, 3)) / 3 : Number(m) - 1;
+  const day = Number(d || 1);
+  const date = new Date(year, month, day); // local midnight
+  if (date.getMonth() !== month || date.getDate() !== day) return failed; // e.g. 2/30/2027
+  return { iso: localDateKey(date), ts: date.getTime(), needsReview: false };
 }
 
 function importGoToPreview() {
@@ -5567,6 +5589,8 @@ function importGoToPreview() {
       term: normalizeImportTerm(get('term')),
       termYear: normalizeImportYear(get('termYear')),
       deadline: deadline.iso,
+      deadlineReview: deadline.needsReview ? get('deadline') : '',
+      dateAppliedReview: dateApplied.needsReview ? get('dateApplied') : '',
       link: get('link'),
       notes: get('notes'),
       referralName: get('referralName'),
@@ -5595,7 +5619,7 @@ function renderImportPreview() {
   const wrap = document.getElementById('import-preview-wrap');
   const rows = importState.previewRows;
   wrap.innerHTML = rows.map((r, i) => `
-    <div class="import-preview-row ${r.needsReview ? 'needs-review' : ''} ${r.isDup ? 'is-dup' : ''}">
+    <div class="import-preview-row ${r.needsReview || r.deadlineReview || r.dateAppliedReview ? 'needs-review' : ''} ${r.isDup ? 'is-dup' : ''}">
       <input type="text" value="${esc(r.company)}" oninput="updateImportRow(${i},'company',this.value)" placeholder="Company">
       <input type="text" value="${esc(r.role)}" oninput="updateImportRow(${i},'role',this.value)" placeholder="Role">
       <select onchange="updateImportRow(${i},'status',this.value)">
@@ -5611,6 +5635,8 @@ function renderImportPreview() {
       <input type="date" value="${esc(r.deadline)}" oninput="updateImportRow(${i},'deadline',this.value)">
       <button class="bulk-remove-btn" onclick="removeImportRow(${i})" title="Remove this row">✕</button>
       ${r.needsReview ? `<div class="import-preview-flag review">⚠ Couldn't confidently match a status — check this one</div>` : ''}
+      ${r.deadlineReview ? `<div class="import-preview-flag review">⚠ Deadline "${esc(r.deadlineReview)}" has no year or isn't a valid date — left blank, fill it in above</div>` : ''}
+      ${r.dateAppliedReview ? `<div class="import-preview-flag review">⚠ Date Applied "${esc(r.dateAppliedReview)}" has no year or isn't a valid date — left blank, so it will be logged as today unless you go back and fix it</div>` : ''}
       ${r.isDup ? `<div class="import-preview-flag dup">⚠ Looks like you're already tracking this — remove it if it's a duplicate</div>` : ''}
     </div>
   `).join('');
@@ -5622,6 +5648,7 @@ function updateImportRow(i, key, val) {
   if (!importState.previewRows[i]) return;
   importState.previewRows[i][key] = val;
   if (key === 'status') importState.previewRows[i].needsReview = false;
+  if (key === 'deadline' && val) importState.previewRows[i].deadlineReview = '';
 }
 
 function removeImportRow(i) {
